@@ -18,6 +18,7 @@ from functools import lru_cache
 from reading_order.xy_cut.eval import eval_xml
 from reading_order.xy_cut.block_xy_cut import solve as solve_reading_order
 from ndl_parser import convert_to_xml_string3
+from ruby_align import split_ruby_lines, align_ruby_to_base, is_vertical_page, prepare_ruby_crop
 from pdf_output_utils import should_output_pdf_pages_separately, write_pdf_page_outputs
 from version import __version__
 
@@ -276,6 +277,27 @@ def _render_markdown_line_groups(lines, markdown_styles=None) -> list[str]:
         group_lines.append(line)
     flush()
     return fragments
+
+
+RUBI_TYPE = "ルビ"
+
+
+def _ruby_base_json(line) -> dict:
+    """ルビ LINE に対応づけ結果(BASE_*)があれば JSON 用の dict を返す。"""
+    base = line.get("BASE_STRING")
+    if not base:
+        return {}
+    return {"rubyBase": {
+        "text": base,
+        "start": int(line.get("BASE_START")),
+        "end": int(line.get("BASE_END")),
+        "order": line.get("BASE_ORDER"),
+    }}
+
+
+def _is_ruby_line(line) -> bool:
+    """LINE@TYPE が ルビ(block_rubi 由来)か。本文系の出力(txt/markdown/PDF文字層)からは除外し、XML/JSON にのみ残す。"""
+    return str(line.get("TYPE") or "").strip() == RUBI_TYPE
 
 
 def _line_reading_order(line):
@@ -575,7 +597,7 @@ def build_markdown_text_from_page(
             lines = [elem]
         for line in lines:
             consumed.add(id(line))
-        return lines
+        return [line for line in lines if not _is_ruby_line(line)]
 
     def append_lines(lines):
         fragments.extend(
@@ -620,7 +642,7 @@ def build_markdown_text_from_page(
     # Be conservative: never lose OCR text just because an unfamiliar XML
     # nesting pattern is encountered. These residual lines are sorted by their
     # own reading-order rank before rendering.
-    residual = [line for line in page_elem.findall(".//LINE") if id(line) not in consumed]
+    residual = [line for line in page_elem.findall(".//LINE") if id(line) not in consumed and not _is_ruby_line(line)]
     residual.sort(key=lambda line: (_line_reading_order(line) is None, _line_reading_order(line) or float("inf")))
     for line in residual:
         append_lines([line])
@@ -825,11 +847,13 @@ def _run_ocr_on_image_array(
     xmlstr = "<OCRDATASET>" + xmlstr + "</OCRDATASET>"
     root = ET.fromstring(xmlstr)
     eval_xml(root, logger=None)
+    split_ruby_lines(img, root)
 
     alllineobj = []
     tatelinecnt = 0
     alllinecnt = 0
 
+    vertical_page = is_vertical_page(root)
     for idx, lineobj in enumerate(root.findall(".//LINE")):
         xmin = int(lineobj.get("X"))
         ymin = int(lineobj.get("Y"))
@@ -843,6 +867,8 @@ def _run_ocr_on_image_array(
             tatelinecnt += 1
         alllinecnt += 1
         lineimg = img[ymin:ymin + line_h, xmin:xmin + line_w, :]
+        if _is_ruby_line(lineobj):
+            lineimg = prepare_ruby_crop(lineimg, vertical_page)
         alllineobj.append(RecogLine(lineimg, idx, pred_char_cnt))
 
     if len(alllineobj) == 0 and len(detections) > 0:
@@ -885,8 +911,10 @@ def _run_ocr_on_image_array(
     resjsonarray = []
     text_layer_lines = []
     for idx, lineobj in enumerate(root.findall(".//LINE")):
-        text = resultlinesall[idx] if idx < len(resultlinesall) else ""
-        lineobj.set("STRING", text)
+        lineobj.set("STRING", resultlinesall[idx] if idx < len(resultlinesall) else "")
+    align_ruby_to_base(root)
+    for idx, lineobj in enumerate(root.findall(".//LINE")):
+        text = lineobj.get("STRING", "")
         xmin = int(lineobj.get("X"))
         ymin = int(lineobj.get("Y"))
         line_w = int(lineobj.get("WIDTH"))
@@ -912,7 +940,11 @@ def _run_ocr_on_image_array(
             "isTextline": "true",
             "confidence": conf,
             "class_index": c_idx,
+            "type": type_str,
+            **_ruby_base_json(lineobj),
         })
+        if _is_ruby_line(lineobj):
+            continue
         text_layer_lines.append({
             "x": xmin,
             "y": ymin,
@@ -924,7 +956,10 @@ def _run_ocr_on_image_array(
 
     page_elem = root.find("PAGE")
     page_xml = ET.tostring(page_elem, encoding="unicode")
-    page_text = "\n".join(resultlinesall)
+    page_text = "\n".join(
+        text for lineobj, text in zip(root.findall(".//LINE"), resultlinesall)
+        if not _is_ruby_line(lineobj)
+    )
     markdown_styles = _normalize_markdown_styles(
         getattr(detector, "markdown_styles", None)
     )
@@ -1491,9 +1526,11 @@ def process(args):
         # print(xmlstr)
         root = ET.fromstring(xmlstr)
         eval_xml(root, logger=None)
+        split_ruby_lines(img, root)
         alllineobj = []
         alltextlist = []
 
+        vertical_page = is_vertical_page(root)
         for idx, lineobj in enumerate(root.findall(".//LINE")):
             xmin = int(lineobj.get("X"))
             ymin = int(lineobj.get("Y"))
@@ -1509,6 +1546,8 @@ def process(args):
             alllinecnt += 1
             # 部分画像の切り出し
             lineimg = img[ymin:ymin+line_h, xmin:xmin+line_w, :]
+            if _is_ruby_line(lineobj):
+                lineimg = prepare_ruby_crop(lineimg, vertical_page)
             linerecogobj = RecogLine(lineimg, idx, pred_char_cnt)
             alllineobj.append(linerecogobj)
 
@@ -1542,10 +1581,15 @@ def process(args):
         resultlinesall = process_cascade(
             alllineobj, recognizer30, recognizer50, recognizer100, is_cascade=True
         )
-        alltextlist.append("\n".join(resultlinesall))
+        alltextlist.append("\n".join(
+            text for lineobj, text in zip(root.findall(".//LINE"), resultlinesall)
+            if not _is_ruby_line(lineobj)
+        ))
         
         for idx,lineobj in enumerate(root.findall(".//LINE")):
             lineobj.set("STRING",resultlinesall[idx])
+        align_ruby_to_base(root)
+        for idx,lineobj in enumerate(root.findall(".//LINE")):
             xmin=int(lineobj.get("X"))
             ymin=int(lineobj.get("Y"))
             line_w=int(lineobj.get("WIDTH"))
@@ -1560,7 +1604,7 @@ def process(args):
             c_idx = classeslist.index(type_str) if type_str in classeslist else 1
 
             jsonobj={"boundingBox": [[xmin,ymin],[xmin,ymin+line_h],[xmin+line_w,ymin],[xmin+line_w,ymin+line_h]],
-                "id": idx,"isVertical": "true" if line_h > line_w else "false","text": resultlinesall[idx],"isTextline": "true","confidence": conf, "class_index": c_idx}
+                "id": idx,"isVertical": "true" if line_h > line_w else "false","text": lineobj.get("STRING", resultlinesall[idx]),"isTextline": "true","confidence": conf, "class_index": c_idx, "type": type_str, **_ruby_base_json(lineobj)}
             resjsonarray.append(jsonobj)
 
         allxmlstr+=(ET.tostring(root.find("PAGE"), encoding='unicode')+"\n")
