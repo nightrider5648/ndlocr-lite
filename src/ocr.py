@@ -278,6 +278,14 @@ def _render_markdown_line_groups(lines, markdown_styles=None) -> list[str]:
     return fragments
 
 
+RUBI_TYPE = "ルビ"
+
+
+def _is_ruby_line(line) -> bool:
+    """LINE@TYPE が ルビ(block_rubi 由来)か。本文系の出力(txt/markdown/PDF文字層)からは除外し、XML/JSON にのみ残す。"""
+    return str(line.get("TYPE") or "").strip() == RUBI_TYPE
+
+
 def _line_reading_order(line):
     """Return numeric LINE@ORDER when xy-cut assigned one."""
     try:
@@ -575,7 +583,7 @@ def build_markdown_text_from_page(
             lines = [elem]
         for line in lines:
             consumed.add(id(line))
-        return lines
+        return [line for line in lines if not _is_ruby_line(line)]
 
     def append_lines(lines):
         fragments.extend(
@@ -620,7 +628,7 @@ def build_markdown_text_from_page(
     # Be conservative: never lose OCR text just because an unfamiliar XML
     # nesting pattern is encountered. These residual lines are sorted by their
     # own reading-order rank before rendering.
-    residual = [line for line in page_elem.findall(".//LINE") if id(line) not in consumed]
+    residual = [line for line in page_elem.findall(".//LINE") if id(line) not in consumed and not _is_ruby_line(line)]
     residual.sort(key=lambda line: (_line_reading_order(line) is None, _line_reading_order(line) or float("inf")))
     for line in residual:
         append_lines([line])
@@ -912,7 +920,10 @@ def _run_ocr_on_image_array(
             "isTextline": "true",
             "confidence": conf,
             "class_index": c_idx,
+            "type": type_str,
         })
+        if _is_ruby_line(lineobj):
+            continue
         text_layer_lines.append({
             "x": xmin,
             "y": ymin,
@@ -924,7 +935,10 @@ def _run_ocr_on_image_array(
 
     page_elem = root.find("PAGE")
     page_xml = ET.tostring(page_elem, encoding="unicode")
-    page_text = "\n".join(resultlinesall)
+    page_text = "\n".join(
+        text for lineobj, text in zip(root.findall(".//LINE"), resultlinesall)
+        if not _is_ruby_line(lineobj)
+    )
     markdown_styles = _normalize_markdown_styles(
         getattr(detector, "markdown_styles", None)
     )
@@ -1542,7 +1556,10 @@ def process(args):
         resultlinesall = process_cascade(
             alllineobj, recognizer30, recognizer50, recognizer100, is_cascade=True
         )
-        alltextlist.append("\n".join(resultlinesall))
+        alltextlist.append("\n".join(
+            text for lineobj, text in zip(root.findall(".//LINE"), resultlinesall)
+            if not _is_ruby_line(lineobj)
+        ))
         
         for idx,lineobj in enumerate(root.findall(".//LINE")):
             lineobj.set("STRING",resultlinesall[idx])
@@ -1560,7 +1577,7 @@ def process(args):
             c_idx = classeslist.index(type_str) if type_str in classeslist else 1
 
             jsonobj={"boundingBox": [[xmin,ymin],[xmin,ymin+line_h],[xmin+line_w,ymin],[xmin+line_w,ymin+line_h]],
-                "id": idx,"isVertical": "true" if line_h > line_w else "false","text": resultlinesall[idx],"isTextline": "true","confidence": conf, "class_index": c_idx}
+                "id": idx,"isVertical": "true" if line_h > line_w else "false","text": resultlinesall[idx],"isTextline": "true","confidence": conf, "class_index": c_idx, "type": type_str}
             resjsonarray.append(jsonobj)
 
         allxmlstr+=(ET.tostring(root.find("PAGE"), encoding='unicode')+"\n")

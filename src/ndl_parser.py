@@ -678,7 +678,7 @@ def get_relationship(res_bbox, tb_polygons, classes, use_block_ad: bool = True, 
 
     for c in range(len(classes)):
         cls = classes[c]
-        if not cls.startswith('line_'):
+        if not is_line_like_class(cls):
             continue
         for j, line in enumerate(res_bbox[c]):
             if float(line[4]) < score_thr:
@@ -711,6 +711,11 @@ def get_relationship(res_bbox, tb_polygons, classes, use_block_ad: bool = True, 
 
     return tb_info, ad_info, independ_lines
 
+def is_line_like_class(cls: str) -> bool:
+    """行として XML に書き出し文字認識に回すクラスか。block_rubi（ルビ）も行として扱う。"""
+    return cls.startswith('line_') or cls == 'block_rubi'
+
+
 def get_relationship_rect(res_bbox, tb_polygons, classes, use_block_ad: bool = True, score_thr: float = 0.1):
     #import cv2
     tb_cls_id = classes.index('text_block')
@@ -722,7 +727,7 @@ def get_relationship_rect(res_bbox, tb_polygons, classes, use_block_ad: bool = T
     ad_info = [[] for i in range(len(res_bbox[ba_cls_id]))]
     for c in range(len(classes)):
         cls = classes[c]
-        if not cls.startswith('line_'):
+        if not is_line_like_class(cls):
             continue
         for j, line in enumerate(res_bbox[c]):
             
@@ -998,7 +1003,7 @@ def convert_to_xml_string3(img_w, img_h, img_path, classes, result,
     # Block elms other than block_ad
     for c in range(len(classes)):
         cls = classes[c]
-        if cls.startswith('block_') and cls!='block_table':
+        if cls.startswith('block_') and cls not in ('block_table', 'block_rubi'):
             for block in res_bbox[c]:
                 conf = float(block[4])
                 if conf < score_thr:
