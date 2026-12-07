@@ -18,7 +18,7 @@ from functools import lru_cache
 from reading_order.xy_cut.eval import eval_xml
 from reading_order.xy_cut.block_xy_cut import solve as solve_reading_order
 from ndl_parser import convert_to_xml_string3
-from ruby_align import split_ruby_lines, align_ruby_to_base, is_vertical_page, prepare_ruby_crop
+from ruby_align import split_ruby_lines, align_ruby_to_base, is_vertical_page, prepare_ruby_crop, ruby_is_vertical, drop_tiny_ruby
 from pdf_output_utils import should_output_pdf_pages_separately, write_pdf_page_outputs
 from version import __version__
 
@@ -846,6 +846,7 @@ def _run_ocr_on_image_array(
     xmlstr = xmlstr.replace("&", "&amp;")
     xmlstr = "<OCRDATASET>" + xmlstr + "</OCRDATASET>"
     root = ET.fromstring(xmlstr)
+    drop_tiny_ruby(root)
     eval_xml(root, logger=None)
     split_ruby_lines(img, root)
 
@@ -868,7 +869,7 @@ def _run_ocr_on_image_array(
         alllinecnt += 1
         lineimg = img[ymin:ymin + line_h, xmin:xmin + line_w, :]
         if _is_ruby_line(lineobj):
-            lineimg = prepare_ruby_crop(lineimg, vertical_page)
+            lineimg = prepare_ruby_crop(lineimg, ruby_is_vertical(line_w, line_h, vertical_page))
         alllineobj.append(RecogLine(lineimg, idx, pred_char_cnt))
 
     if len(alllineobj) == 0 and len(detections) > 0:
@@ -1525,6 +1526,7 @@ def process(args):
         xmlstr="<OCRDATASET>"+xmlstr+"</OCRDATASET>"
         # print(xmlstr)
         root = ET.fromstring(xmlstr)
+        drop_tiny_ruby(root)
         eval_xml(root, logger=None)
         split_ruby_lines(img, root)
         alllineobj = []
@@ -1547,7 +1549,7 @@ def process(args):
             # 部分画像の切り出し
             lineimg = img[ymin:ymin+line_h, xmin:xmin+line_w, :]
             if _is_ruby_line(lineobj):
-                lineimg = prepare_ruby_crop(lineimg, vertical_page)
+                lineimg = prepare_ruby_crop(lineimg, ruby_is_vertical(line_w, line_h, vertical_page))
             linerecogobj = RecogLine(lineimg, idx, pred_char_cnt)
             alllineobj.append(linerecogobj)
 
